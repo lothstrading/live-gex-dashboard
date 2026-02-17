@@ -7,3 +7,5 @@ __pycache__/
 
 # User-local data folder (excluded per request)
 datacboe/
+
+.DS_Store
