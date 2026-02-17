@@ -1,0 +1,185 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Live GEX Dashboard</title>
+  <link rel="stylesheet" href="/static/style.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div>
+      <h1>Live Gamma Exposure</h1>
+      <p class="muted">User: {{ user }}</p>
+    </div>
+    <form method="post" action="/logout">
+      <button type="submit" class="secondary">Logout</button>
+    </form>
+  </header>
+
+  <section class="hero-grid">
+    <article class="card">
+      <h2>Controls</h2>
+      <section class="controls stacked">
+        <label>
+          Symbol
+          <input id="symbol" value="{{ symbol }}" />
+        </label>
+        <label>
+          Expiration
+          <select id="expiration">
+            <option value="">Nearest</option>
+            {% for exp in expirations %}
+            <option value="{{ exp }}" {% if exp == default_expiration %}selected{% endif %}>{{ exp }}</option>
+            {% endfor %}
+          </select>
+        </label>
+        <label>
+          Reference Date
+          <input id="reference-date" type="date" value="{{ default_reference_date }}" />
+        </label>
+        <label>
+          Multiplier
+          <select id="multiplier">
+            <option value="0.1">0.1</option>
+            <option value="0.2">0.2</option>
+            <option value="0.25" selected>0.25</option>
+            <option value="0.5">0.5</option>
+          </select>
+        </label>
+        <button id="connect">Apply / Start Stream</button>
+      </section>
+    </article>
+    <article class="card">
+      <h2>GEX Image</h2>
+      <img id="gex-image" alt="Generated GEX chart" class="gex-image" />
+    </article>
+  </section>
+
+  <section class="grid">
+    <article class="card">
+      <h2>Snapshot</h2>
+      <div class="stat"><span>Timestamp</span><strong id="timestamp">-</strong></div>
+      <div class="stat"><span>Price</span><strong id="price">-</strong></div>
+      <div class="stat"><span>Expiration</span><strong id="expiry">-</strong></div>
+      <div class="stat"><span>Reference Date</span><strong id="ref-date">-</strong></div>
+      <div class="stat"><span>Total GEX (OI)</span><strong id="total-gex-oi">-</strong></div>
+      <div class="stat"><span>Total GEX (Volume)</span><strong id="total-gex-vol">-</strong></div>
+      <div class="stat"><span>Max Positive GEX</span><strong id="max-pos">-</strong></div>
+      <div class="stat"><span>Max Negative GEX</span><strong id="max-neg">-</strong></div>
+      <div class="stat"><span>Status</span><strong id="status">connecting</strong></div>
+    </article>
+
+    <article class="card">
+      <h2>Fib Levels</h2>
+      <table>
+        <thead>
+          <tr><th>Level</th><th>Price</th></tr>
+        </thead>
+        <tbody id="fib-table"></tbody>
+      </table>
+    </article>
+  </section>
+
+  <section class="card">
+    <h2>Top Strikes by |GEX OI|</h2>
+    <table>
+      <thead>
+        <tr>
+          <th>Contract</th>
+          <th>Side</th>
+          <th>Strike</th>
+          <th>GEX OI</th>
+          <th>GEX Volume</th>
+          <th>OI</th>
+          <th>Volume</th>
+          <th>IV</th>
+        </tr>
+      </thead>
+      <tbody id="rows-table"></tbody>
+    </table>
+  </section>
+
+  <script>
+    let es = null;
+
+    function fmt(value, digits = 2) {
+      if (value === null || value === undefined) return "-";
+      return Number(value).toLocaleString(undefined, {
+        minimumFractionDigits: digits,
+        maximumFractionDigits: digits,
+      });
+    }
+
+    function updateSnapshot(data) {
+      document.getElementById("timestamp").textContent = data.timestamp || "-";
+      document.getElementById("price").textContent = fmt(data.price);
+      document.getElementById("expiry").textContent = data.expiration || "-";
+      document.getElementById("ref-date").textContent = data.reference_date || "-";
+      document.getElementById("total-gex-oi").textContent = fmt(data.total_gex_oi, 0);
+      document.getElementById("total-gex-vol").textContent = fmt(data.total_gex_volume, 0);
+
+      const maxPos = data.max_positive_gex;
+      const maxNeg = data.max_negative_gex;
+      document.getElementById("max-pos").textContent = maxPos ? `${fmt(maxPos.strike)} (${fmt(maxPos.value, 0)})` : "-";
+      document.getElementById("max-neg").textContent = maxNeg ? `${fmt(maxNeg.strike)} (${fmt(maxNeg.value, 0)})` : "-";
+
+      const fibBody = document.getElementById("fib-table");
+      fibBody.innerHTML = "";
+      Object.entries(data.fib_levels || {}).forEach(([level, value]) => {
+        const tr = document.createElement("tr");
+        tr.innerHTML = `<td>${level}</td><td>${fmt(value)}</td>`;
+        fibBody.appendChild(tr);
+      });
+
+      const rowsBody = document.getElementById("rows-table");
+      rowsBody.innerHTML = "";
+      (data.rows || []).forEach((row) => {
+        const tr = document.createElement("tr");
+        tr.innerHTML = `
+          <td>${row.contract_id}</td>
+          <td>${row.side}</td>
+          <td>${fmt(row.strike)}</td>
+          <td>${fmt(row.gex_oi, 0)}</td>
+          <td>${fmt(row.gex_volume, 0)}</td>
+          <td>${fmt(row.open_interest, 0)}</td>
+          <td>${fmt(row.volume, 0)}</td>
+          <td>${fmt(row.implied_volatility, 4)}</td>
+        `;
+        rowsBody.appendChild(tr);
+      });
+    }
+
+    function connect() {
+      if (es) es.close();
+      const symbol = encodeURIComponent(document.getElementById("symbol").value.trim().toUpperCase() || "SPY");
+      const expiration = encodeURIComponent(document.getElementById("expiration").value);
+      const referenceDate = encodeURIComponent(document.getElementById("reference-date").value);
+      const multiplier = encodeURIComponent(document.getElementById("multiplier").value);
+      const url = `/api/stream?symbol=${symbol}&expiration=${expiration}&reference_date=${referenceDate}&multiplier=${multiplier}`;
+      const plotUrl = `/api/plot?symbol=${symbol}&expiration=${expiration}&reference_date=${referenceDate}&multiplier=${multiplier}&t=${Date.now()}`;
+
+      es = new EventSource(url);
+      document.getElementById("status").textContent = "connected (120s refresh)";
+      document.getElementById("gex-image").src = plotUrl;
+
+      es.onmessage = (event) => {
+        const payload = JSON.parse(event.data);
+        if (!payload.ok) {
+          document.getElementById("status").textContent = `error: ${payload.error}`;
+          return;
+        }
+        updateSnapshot(payload.data);
+        document.getElementById("gex-image").src = `/api/plot?symbol=${symbol}&expiration=${expiration}&reference_date=${referenceDate}&multiplier=${multiplier}&t=${Date.now()}`;
+      };
+
+      es.onerror = () => {
+        document.getElementById("status").textContent = "reconnecting";
+      };
+    }
+
+    document.getElementById("connect").addEventListener("click", connect);
+    connect();
+  </script>
+</body>
+</html>

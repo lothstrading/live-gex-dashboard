@@ -1,0 +1,9 @@
+# Local secrets and environment
+.env
+
+# Python cache
+__pycache__/
+*.pyc
+
+# User-local data folder (excluded per request)
+datacboe/
